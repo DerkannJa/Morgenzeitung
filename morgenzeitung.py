@@ -417,6 +417,7 @@ def spielname_saeubern(roh):
     """Listen- oder Tabelleneintrag -> Spielname, oder '' wenn es kein Spielname sein kann."""
     name = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", roh)   # Links -> Text
     name = name.replace("**", "").replace("__", "").replace("\\", "")   # Markdown-Escapes wie B\*stards
+    name = re.sub(r"\bB\*+(stards?)\b", r"Ba\1", name)   # zensierte Schreibweise: B*stards -> Bastards
     name = re.sub(rf"^{MONAT}\s+\d{{1,2}}(st|nd|rd|th)?\s*[:–—-]\s*", "", name)
     name = re.split(r"\s+[—–-]\s+|\s*\(|\s*\|", name)[0].strip(" *_:")
     name = name.replace("™", "").replace("®", "").strip()

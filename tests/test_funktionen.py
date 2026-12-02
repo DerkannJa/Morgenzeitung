@@ -229,7 +229,7 @@ md_tabelle = """## Thirteen games leave Xbox Game Pass in two batches this month
 | December 31 | Brews & B\\*stards | Co-op brawler |
 """
 sp = m.abgang_spiele(md_tabelle)
-pruefe(sp == [("A Game About Digging A Hole", "December 15"), ("Brews & B*stards", "December 31")],
+pruefe(sp == [("A Game About Digging A Hole", "December 15"), ("Brews & Bastards", "December 31")],
        f"Tabelle mit Datum je Zeile: {sp}")
 md_tabelle2 = """## Games scheduled to leave in December 2026
 | Scheduled date | Games | Platforms listed |
