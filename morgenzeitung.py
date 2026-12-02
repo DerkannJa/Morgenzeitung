@@ -413,14 +413,71 @@ def artikel_datum(md, titel=""):
     return ""
 
 
+def spielname_saeubern(roh):
+    """Listen- oder Tabelleneintrag -> Spielname, oder '' wenn es kein Spielname sein kann."""
+    name = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", roh)   # Links -> Text
+    name = name.replace("**", "").replace("__", "").replace("\\", "")   # Markdown-Escapes wie B\*stards
+    name = re.sub(rf"^{MONAT}\s+\d{{1,2}}(st|nd|rd|th)?\s*[:–—-]\s*", "", name)
+    name = re.split(r"\s+[—–-]\s+|\s*\(|\s*\|", name)[0].strip(" *_:")
+    name = name.replace("™", "").replace("®", "").strip()
+    if not name or len(name) > 70 or len(name.split()) > 10:
+        return ""
+    return name
+
+
+def prosa_spiele(md, datum_std=""):
+    """Fallback für Artikel ohne Liste: Absätze mit Abgangs-Wort und 'includes …'/'include …'.
+    Datum aus dem selben Absatz, sonst aus dem letzten Datum davor."""
+    out, letzt = [], ""
+    for absatz in re.split(r"\n\s*\n|\n", md):
+        a = absatz.strip()
+        d = re.search(rf"({MONAT}\s+\d{{1,2}})", a)
+        if d:
+            letzt = d.group(1)
+        if not a or not re.search(r"leav|exit|remov|los(e|ing)|depart", a, re.I):
+            continue
+        m = re.search(r"\binclud(?:es?)\s+(.+)$", a, re.I)   # nur "includes"/"include", nicht "including" (Genres)
+        if not m:
+            continue
+        satz = re.split(r"\.\s", m.group(1))[0].rstrip(".")   # nur der Satz mit der Liste
+        for teil in re.split(r",\s*(?:and\s+|und\s+)?|\s+and\s+", satz):
+            name = spielname_saeubern(teil.strip())
+            if name and len(name.split()) <= 10:
+                out.append((name, (d.group(1) if d else "") or letzt or datum_std))
+    return out
+
+
 def abgang_spiele(md, titel=""):
-    """Spiele aus den Listen unter 'leaving'-Überschriften eines Artikels (Markdown).
+    """Spiele aus den Listen und Tabellen unter 'leaving'-Überschriften eines Artikels (Markdown).
     Nur Listen unter solchen Überschriften zählen (sonst landen Menüpunkte wie 'Daily' als Spiel in der Liste).
+    Tabellen zählen auch, wenn ihr Kopf 'Leaving'/'Date' enthält; Zellen mit 'A; B; C' werden aufgeteilt.
     Gibt [(name, datum_text)] zurück."""
     spiele, aktiv, datum = [], False, ""
     standard_datum = artikel_datum(md, titel)
+    kopf = None   # aktuelle Tabelle: (spalte_spiel, spalte_datum, aktiv) oder None
     for zeile in md.splitlines():
         z = zeile.strip()
+        if z.startswith("|"):
+            zellen = [c.strip() for c in z.strip().strip("|").split("|")]
+            if kopf is None:
+                k = [c.replace("*", "").lower() for c in zellen]
+                sp_spiel = next((i for i, c in enumerate(k) if re.search(r"game|title|spiel", c)), None)
+                sp_datum = next((i for i, c in enumerate(k) if re.search(r"leav|date|datum|when|exit", c)), None)
+                kopf = (sp_spiel, sp_datum, aktiv or bool(re.search(r"leav|remov|exit|depart", " ".join(k))))
+                continue
+            if re.fullmatch(r"[-:\s|]+", z):   # Trennzeile |---|---|
+                continue
+            sp_spiel, sp_datum, tab_aktiv = kopf
+            if not tab_aktiv or sp_spiel is None or sp_spiel >= len(zellen):
+                continue
+            d_text = zellen[sp_datum] if sp_datum is not None and sp_datum < len(zellen) else ""
+            d = re.search(rf"({MONAT}\s+\d{{1,2}})", d_text)
+            for roh in re.split(r"\s*;\s*", zellen[sp_spiel]):
+                name = spielname_saeubern(roh)
+                if name:
+                    spiele.append((name, (d.group(1) if d else "") or datum or standard_datum))
+            continue
+        kopf = None
         ist_ueberschrift = z.startswith("#") or (z.startswith("**") and z.endswith("**") and len(z) < 120) \
             or (z.endswith(":") and len(z) < 120 and not z.startswith(("-", "*", "•")))
         if ist_ueberschrift:
@@ -432,15 +489,13 @@ def abgang_spiele(md, titel=""):
         m = re.match(r"[-*•]\s+(.*)", z)
         if not m or not aktiv:
             continue
-        name = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", m.group(1))   # Links -> Text
-        name = name.replace("**", "").replace("__", "")
-        d = re.search(rf"({MONAT}\s+\d{{1,2}})", name)
-        name = re.sub(rf"^{MONAT}\s+\d{{1,2}}(st|nd|rd|th)?\s*[:–—-]\s*", "", name)
-        name = re.split(r"\s+[—–-]\s+|\s*\(|\s*\|", name)[0].strip(" *_:")
-        name = name.replace("™", "").replace("®", "").strip()
-        if not name or len(name) > 70 or len(name.split()) > 10:
+        d = re.search(rf"({MONAT}\s+\d{{1,2}})", m.group(1))
+        name = spielname_saeubern(m.group(1))
+        if not name:
             continue
         spiele.append((name, datum or (d.group(1) if d else "") or standard_datum))
+    if not spiele:   # keine Liste gefunden: Spiele aus dem Fließtext ("It includes A, B and C.")
+        spiele = prosa_spiele(md, standard_datum)
     eindeutig, namen = [], set()
     for sp in spiele:
         k = spiel_key(sp[0])
@@ -505,6 +560,47 @@ def abgangsdatum(text, heute):
         return None
 
 
+SUCHE_URL = "https://api.search.brave.com/res/v1/web/search"
+ZEIT_RE = re.compile(r"(\d{1,3}(?:[.,]\d)?)\s*(?:-|–|to|bis)\s*(\d{1,3}(?:[.,]\d)?)\s*(?:hours|hrs|hour|h\b|std)"
+                     r"|(\d{1,3}(?:[.,]\d)?)\s*(?:\+\s*)?(?:hours|hrs|hour|h\b|std)", re.I)
+
+
+def zeit_suchen(name, cfg):
+    """100-%-Zeit aus Websuchergebnissen (Brave Search API, Schlüssel in geheim.toml unter [gamepass]).
+    Nimmt die obere Grenze einer Spanne ('6-8 hours' -> 8). Gibt (Stunden, Quelle) oder None."""
+    key = (cfg.get("suche_api_key") or "").strip()
+    if not key or key.startswith("DEIN"):
+        log.warning("Game Pass: keine Such-API eingerichtet (suche_api_key in geheim.toml), keine Zeit für '%s'", name)
+        return None
+    try:
+        r = requests.get(SUCHE_URL, params={"q": f'"{name}" 100% completion time hours', "count": 10},
+                         headers={"X-Subscription-Token": key, "Accept": "application/json", "User-Agent": UA},
+                         timeout=20)
+        r.raise_for_status()
+        treffer = r.json().get("web", {}).get("results", [])
+    except Exception as e:
+        log.warning("Game Pass: Zeitsuche für '%s' fehlgeschlagen: %s", name, e)
+        return None
+    bevorzugt = ("trueachievements", "howlongtobeat", "exophase")
+    treffer.sort(key=lambda t: not any(b in t.get("url", "") for b in bevorzugt))
+    schluessel = spiel_key(name)[:12]
+    for t in treffer:
+        text = f"{t.get('title', '')} {t.get('description', '')}"
+        if not re.search(r"complet|100\s?%|100 percent", text, re.I):   # muss die 100-%-Zeit sein
+            continue
+        if schluessel and schluessel not in spiel_key(text):           # muss das gesuchte Spiel sein
+            continue
+        for m in ZEIT_RE.finditer(text):
+            zahl = m.group(2) or m.group(3)
+            if zahl and 0 < float(zahl.replace(",", ".")) < 500:
+                stunden = float(zahl.replace(",", "."))
+                log.info("Game Pass: 100-%% Zeit für '%s' per Suche: %g Std. (%s)", name, stunden,
+                         t.get("url", "").split("/")[2] if "//" in t.get("url", "") else "?")
+                return stunden, t.get("url", "")
+    log.warning("Game Pass: keine 100-%%-Zeit für '%s' gefunden, wird morgen erneut gesucht", name)
+    return None
+
+
 def gamepass_html(cfg, z):
     """Spiele, die den Game Pass verlassen und deren 100 % höchstens max_stunden dauern.
     Bleiben bis zum Abgangsdatum auf der Titelseite (Stand in gamepass_datei)."""
@@ -548,7 +644,9 @@ def gamepass_html(cfg, z):
         alle = abgang_spiele(md, titel)
         log.info("Game Pass: %d Spiele in '%s' (%s): %s", len(alle), titel, echt.split("/")[2],
                  ", ".join(a[0] for a in alle))
-        if len(alle) < 2:
+        if not alle:   # sichtbar machen statt stillschweigend auslassen: erscheint im Handy-Bericht
+            log.warning("Game Pass: Artikel '%s' (%s) – keine Spieleliste erkannt, bitte prüfen",
+                        titel[:80], echt.split("/")[2])
             continue
         artikel[titel.lower()] = heute.isoformat()
         geaendert = True
@@ -556,7 +654,7 @@ def gamepass_html(cfg, z):
         geprueft = stand.setdefault("geprueft", {})
         kurz = []
         for name, datum in neu:
-            h = hltb_stunden(name)
+            h = hltb_stunden(name) or zeit_suchen(name, cfg)   # erst HowLongToBeat, sonst Websuche
             bis = abgangsdatum(datum, heute) or heute + dt.timedelta(days=14)
             if h:  # ohne Zeitangabe morgen noch einmal versuchen
                 geprueft[spiel_key(name)] = bis.isoformat()

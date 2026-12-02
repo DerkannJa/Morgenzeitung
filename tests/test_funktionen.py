@@ -140,9 +140,12 @@ pruefe(m.abgangsdatum("January 15", _dt.date(2026, 12, 20)) == _dt.date(2027, 1,
 # Game-Pass-Kasten über zwei Tage: zwei Artikel mit demselben Spiel (andere Schreibweise), bleibt bis zum Abgang stehen
 import tempfile, types
 tmp = Path(tempfile.mkdtemp()) / "gp.json"
+# Abgangsdatum relativ zu heute, sonst schlägt der Test fehl, sobald ein festes Datum vorbei ist
+_ab = _dt.datetime.now(m.TZ).date() + _dt.timedelta(days=20)
+_ab_en = f"{list(m.MONATE_EN)[_ab.month - 1]} {_ab.day}"
 artikel_md = {
-    "https://a.example/x": "## Games leaving Game Pass on November 30\n- DreamWorks Gabby’s Dollhouse: Ready to Party\n- Star Trucker\n",
-    "https://b.example/y": "## Leaving November 30\n- DreamWorks Gabby's Dollhouse: Ready to Party\n- Moving Out 2\n",
+    "https://a.example/x": f"## Games leaving Game Pass on {_ab_en}\n- DreamWorks Gabby’s Dollhouse: Ready to Party\n- Star Trucker\n",
+    "https://b.example/y": f"## Leaving {_ab_en}\n- DreamWorks Gabby's Dollhouse: Ready to Party\n- Moving Out 2\n",
 }
 alt = (m.feed_laden, m.echter_link, m.requests.get, m.trafilatura.extract, m.hltb_stunden)
 fe = lambda t, l: (None, {"title": t, "link": l}, "")
@@ -155,7 +158,7 @@ zeiten = {"Star Trucker": 34.0, "Moving Out 2": 23.4}
 aufrufe = []
 m.hltb_stunden = lambda n: aufrufe.append(n) or (zeiten.get(n, 2.71), n)
 html1 = m.gamepass_html({"feeds": ["f"], "max_stunden": 12, "datei": str(tmp)}, {})
-pruefe(html1.count("Gabby") == 1 and "bis 30.11." in html1 and "Star Trucker" not in html1, f"Kasten Tag 1: {html1}")
+pruefe(html1.count("Gabby") == 1 and f"bis {_ab:%d.%m.}" in html1 and "Star Trucker" not in html1, f"Kasten Tag 1: {html1}")
 pruefe(sum("Gabby" in a for a in aufrufe) == 1, "Gabby nur einmal bei HLTB nachgeschlagen")
 m.feed_laden = lambda url, grenze: []
 html2 = m.gamepass_html({"feeds": ["f"], "max_stunden": 12, "datei": str(tmp)}, {})
@@ -218,6 +221,28 @@ sp = m.abgang_spiele(md_ohne_datum, "Xbox Game Pass loses eight more games at th
 pruefe([x[0] for x in sp] == ["Star Trucker", "Moving Out 2"] and all(x[1] == "November 30" for x in sp),
        f"Datum aus 'end of November': {sp}")
 pruefe(m.artikel_datum("These games will leave Game Pass on December 15 alongside others.") == "December 15", "Datum aus Fließtext")
+
+# Tabellen (Dezember 2026: GGRecon, NeoTeo listen die Abgänge nur als Tabelle)
+md_tabelle = """## Thirteen games leave Xbox Game Pass in two batches this month
+| **Leaving** | **Game** | **What it is** |
+| December 15 | A Game About Digging A Hole | Short digging sim |
+| December 31 | Brews & B\\*stards | Co-op brawler |
+"""
+sp = m.abgang_spiele(md_tabelle)
+pruefe(sp == [("A Game About Digging A Hole", "December 15"), ("Brews & B*stards", "December 31")],
+       f"Tabelle mit Datum je Zeile: {sp}")
+md_tabelle2 = """## Games scheduled to leave in December 2026
+| Scheduled date | Games | Platforms listed |
+| December 15 (6 games) | Clone Drone in the Danger Zone; Symphonia | Cloud, Console, PC |
+"""
+sp = m.abgang_spiele(md_tabelle2)
+pruefe(sp == [("Clone Drone in the Danger Zone", "December 15"), ("Symphonia", "December 15")],
+       f"Tabelle mit mehreren Spielen je Zelle: {sp}")
+md_tabelle_neu = """## New games joining Game Pass
+| Date | Game |
+| December 4 | A Game About Digging A Hole Together |
+"""
+pruefe(m.abgang_spiele(md_tabelle_neu) == [], "Tabelle mit Neuzugängen zählt nicht")
 
 print()
 print("Alles in Ordnung." if not FEHLER else f"{len(FEHLER)} Fehler.")
